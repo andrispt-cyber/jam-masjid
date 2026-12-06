@@ -160,12 +160,12 @@ let mediaRequestId=0;
 let activeHls=null, liveTimer=null;
 const isHls=url=>/\.m3u8(?:[?#]|$)/i.test(String(url||''));
 const isLive=s=>s.mode==='youtube'||s.mode==='hls'||isHls(s.url);
-function stopLive(){clearTimeout(liveTimer);liveTimer=null;if(activeHls){activeHls.destroy();activeHls=null;}}
+function stopLive(){clearTimeout(liveTimer);liveTimer=null;if(activeHls){const h=activeHls;activeHls=null;h.destroy();}}
 function liveFallback(node){
  if(!node.isConnected)return;
  stopLive();
  const slides=settings.media?.slides||[];
- const photo=Array.isArray(slides)&&slides.find(s=>s?.mode==='photo'&&s.url);
+ const photo=Array.isArray(slides)&&slides.find(s=>s?.mode==='photo'&&s.url&&!isHls(s.url));
  const img=document.createElement('img');img.className='mediacontent slideshow-photo';img.alt='Foto masjid';
  img.onerror=()=>{if(img.getAttribute('src')!=='masjid.jpg')img.src='masjid.jpg';else img.replaceWith(fallback('Selamat datang di masjid'));};
  img.src=photo?.url||'masjid.jpg';node.replaceWith(img);
