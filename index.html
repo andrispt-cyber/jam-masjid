@@ -142,7 +142,7 @@ header p{font-size:clamp(15px,min(1.65vw,3.0vh),29px)!important;line-height:1.12
 .study-table-wrap,.friday-table-wrap{overflow:auto;min-height:0;flex:1}
 .panel-slide table.study-table,.panel-slide table.friday-table{font-size:clamp(15px,1.25vw,26px);line-height:1.12}
 .study-table th,.study-table td,.friday-table th,.friday-table td{padding:.28vw .28vw!important;overflow-wrap:anywhere}
-</style></head><body><header><h1 id="name">MASJID AL-BARKAH</h1><p id="location">Pondok Kelapa, Duren Sawit, Jakarta Timur</p></header><main><div class="top"><div><div class="clock" id="clock">00:00:00</div><div class="date" id="date"></div><div class="date" id="hijri"></div></div><div><div>Menuju Waktu Salat</div><div class="next" id="next">—</div><div class="count" id="count">00:00:00</div></div></div><div class="middle" id="middle"><div class="media" id="media"><div class="medialabel" id="medialabel">FOTO MASJID</div><div id="notice"></div></div><aside class="sidepanel" id="sidepanel"></aside></div><div class="prayers" id="prayers" title="Jadwal manual DKM; dipakai untuk hitung mundur dan iqamah"></div><div class="ticker" id="announce"><span id="annText"></span></div><div class="ticker kajian" id="kajian"><span id="kajText"></span></div></main><div id="blackout"></div><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+</style><style>.media .medialabel{z-index:10}</style></head><body><header><h1 id="name">MASJID AL-BARKAH</h1><p id="location">Pondok Kelapa, Duren Sawit, Jakarta Timur</p></header><main><div class="top"><div><div class="clock" id="clock">00:00:00</div><div class="date" id="date"></div><div class="date" id="hijri"></div></div><div><div>Menuju Waktu Salat</div><div class="next" id="next">—</div><div class="count" id="count">00:00:00</div></div></div><div class="middle" id="middle"><div class="media" id="media"><div class="medialabel" id="medialabel">FOTO MASJID</div><div id="notice"></div></div><aside class="sidepanel" id="sidepanel"></aside></div><div class="prayers" id="prayers" title="Jadwal manual DKM; dipakai untuk hitung mundur dan iqamah"></div><div class="ticker" id="announce"><span id="annText"></span></div><div class="ticker kajian" id="kajian"><span id="kajText"></span></div></main><div id="blackout"></div><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.min.js"></script>
@@ -177,19 +177,43 @@ function liveFallback(node){
  img.src=photo?.url||'masjid.jpg';node.replaceWith(img);
 }
 function startHls(node,url){
- const fail=()=>liveFallback(node);
- const play=()=>{if(node.isConnected)node.play().catch(fail);};
- const arm=()=>{clearTimeout(liveTimer);liveTimer=setTimeout(fail,12000);};
- node.addEventListener('playing',()=>clearTimeout(liveTimer));
- node.addEventListener('waiting',arm);node.addEventListener('stalled',arm);
- node.addEventListener('error',fail);arm();
- if(node.canPlayType('application/vnd.apple.mpegurl')){node.src=url;play();}
- else if(window.Hls&&Hls.isSupported()){
-  const h=new Hls();activeHls=h;
-  h.on(Hls.Events.MANIFEST_PARSED,play);
-  h.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)fail();});
-  h.loadSource(url);h.attachMedia(node);
- }else fail();
+ const request=mediaRequestId;
+ const debug=new URLSearchParams(location.search).get('debug')==='1';
+ const label=$('medialabel');
+ let attempt=0, generation=0, cleanup=()=>{}, finished=false;
+ const valid=()=>node.isConnected&&request===mediaRequestId&&!finished;
+ const status=t=>{console.log('[HLS]',t);if(debug){label.style.setProperty('display','block','important');label.textContent=t;}};
+ const methods=[];
+ if(window.Hls&&Hls.isSupported())methods.push('hls');
+ if(node.canPlayType('application/vnd.apple.mpegurl')||node.canPlayType('application/x-mpegURL'))methods.push('native');
+ if(!methods.includes('native'))methods.push('native');
+ if(methods.includes('hls'))methods.push('hls');else methods.push('native');
+ node.muted=true;node.defaultMuted=true;node.autoplay=true;node.playsInline=true;
+ node.setAttribute('muted','');node.setAttribute('playsinline','');node.setAttribute('webkit-playsinline','');node.preload='auto';
+ function next(reason){
+  if(!valid())return;
+  generation++;cleanup();stopLive();node.pause();node.removeAttribute('src');node.load();
+  if(attempt>=methods.length){status('Streaming gagal: '+reason);finished=true;liveFallback(node);return;}
+  const method=methods[attempt++],g=generation;
+  const current=()=>valid()&&g===generation;
+  const fail=r=>{if(current())next(r);};
+  const arm=()=>{if(!current())return;clearTimeout(liveTimer);liveTimer=setTimeout(()=>fail('timeout 20 detik'),20000);};
+  const play=()=>{if(!current())return;try{const p=node.play();if(p&&p.catch)p.catch(e=>{if(current())status('Autoplay: '+e.name);});}catch(e){status(e.message);}};
+  const playing=()=>{if(current()){clearTimeout(liveTimer);status('LIVE - '+method);}};
+  const error=()=>fail('video error '+(node.error?node.error.code:''));
+  const events={playing,waiting:arm,stalled:arm,error,canplay:play};
+  Object.keys(events).forEach(k=>node.addEventListener(k,events[k]));
+  cleanup=()=>Object.keys(events).forEach(k=>node.removeEventListener(k,events[k]));
+  status('Menghubungkan '+method+' ('+attempt+'/'+methods.length+')');arm();
+  if(method==='native'){node.src=url;play();return;}
+  try{
+   const h=new Hls({enableWorker:false,lowLatencyMode:false,startLevel:0,maxBufferLength:12,maxMaxBufferLength:24,backBufferLength:8,capLevelToPlayerSize:true});activeHls=h;
+   h.on(Hls.Events.MANIFEST_PARSED,()=>{if(!current())return;const levels=h.levels||[];let cap=-1;levels.forEach((l,i)=>{if(l.height&&l.height<=480)cap=i;});if(cap>=0){h.autoLevelCapping=cap;h.nextLevel=cap;}play();});
+   h.on(Hls.Events.ERROR,(_,d)=>{if(current()&&d.fatal)fail(d.details||d.type);});
+   h.attachMedia(node);h.loadSource(url);
+  }catch(e){fail(e.message);}
+ }
+ next('mulai');
 }
 
 function preloadSlideshowPhotos(){
@@ -271,7 +295,7 @@ if(mode==='photo'){
  }
  return;
 }
-++mediaRequestId;currentMediaKey=key;
+++mediaRequestId;currentMediaKey=key;$('medialabel').style.removeProperty('display');
 stopLive();
   host.querySelectorAll('img,iframe,video,.textmedia,.fallback,.slideshow-backdrop').forEach(x=>x.remove());
 let node;
