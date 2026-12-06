@@ -139,6 +139,7 @@ header p{font-size:clamp(15px,min(1.65vw,3.0vh),29px)!important;line-height:1.12
 </style></head><body><header><h1 id="name">MASJID AL-BARKAH</h1><p id="location">Pondok Kelapa, Duren Sawit, Jakarta Timur</p></header><main><div class="top"><div><div class="clock" id="clock">00:00:00</div><div class="date" id="date"></div><div class="date" id="hijri"></div></div><div><div>Menuju Waktu Salat</div><div class="next" id="next">—</div><div class="count" id="count">00:00:00</div></div></div><div class="middle" id="middle"><div class="media" id="media"><div class="medialabel" id="medialabel">FOTO MASJID</div><div id="notice"></div></div><aside class="sidepanel" id="sidepanel"></aside></div><div class="prayers" id="prayers" title="Jadwal manual DKM; dipakai untuk hitung mundur dan iqamah"></div><div class="ticker" id="announce"><span id="annText"></span></div><div class="ticker kajian" id="kajian"><span id="kajText"></span></div></main><div id="blackout"></div><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script>
 <script src="firebase-config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.6.13/dist/hls.min.js"></script>
 <script>
 const NAMES=['subuh','terbit','zuhur','asar','magrib','isya'];
 const DEFAULTS={masjid:'MASJID AL-BARKAH',location:'Pondok Kelapa, Duren Sawit, Jakarta Timur',times:{subuh:'04:25',terbit:'05:38',zuhur:'11:42',asar:'14:57',magrib:'17:50',isya:'19:02'},scheduleMode:'manual',offsetMinutes:{subuh:0,terbit:0,zuhur:0,asar:0,magrib:0,isya:0},iqamahTimes:{subuh:8,zuhur:10,asar:10,magrib:5,isya:10},blackoutEnabled:false,blackoutDuration:15,sidePanelEnabled:false,sidePanelText:'Informasi DKM\n\nSilakan isi melalui halaman admin.',announcement:'Selamat datang di masjid • Jagalah kebersihan dan ketertiban',announcementSpeed:120,kajianSpeed:150,announcementFont:34,kajianFont:34,media:{mode:'photo',url:'',text:'Selamat datang di masjid'},kajian:Array.from({length:10},(_,i)=>({time:i%2?'19:30':'07:00',title:i%2?'Kajian Ahad Malam':'Kajian Ahad Pagi',speaker:''}))};
@@ -156,6 +157,35 @@ let settings=cleanData(DEFAULTS);let connected=false;let currentMediaKey='';let 
 
 const photoCache=new Map();
 let mediaRequestId=0;
+let activeHls=null, liveTimer=null;
+const isHls=url=>/\.m3u8(?:[?#]|$)/i.test(String(url||''));
+const isLive=s=>s.mode==='youtube'||s.mode==='hls'||isHls(s.url);
+function stopLive(){clearTimeout(liveTimer);liveTimer=null;if(activeHls){activeHls.destroy();activeHls=null;}}
+function liveFallback(node){
+ if(!node.isConnected)return;
+ stopLive();
+ const slides=settings.media?.slides||[];
+ const photo=Array.isArray(slides)&&slides.find(s=>s?.mode==='photo'&&s.url);
+ const img=document.createElement('img');img.className='mediacontent slideshow-photo';img.alt='Foto masjid';
+ img.onerror=()=>{if(img.getAttribute('src')!=='masjid.jpg')img.src='masjid.jpg';else img.replaceWith(fallback('Selamat datang di masjid'));};
+ img.src=photo?.url||'masjid.jpg';node.replaceWith(img);
+}
+function startHls(node,url){
+ const fail=()=>liveFallback(node);
+ const play=()=>{if(node.isConnected)node.play().catch(fail);};
+ const arm=()=>{clearTimeout(liveTimer);liveTimer=setTimeout(fail,12000);};
+ node.addEventListener('playing',()=>clearTimeout(liveTimer));
+ node.addEventListener('waiting',arm);node.addEventListener('stalled',arm);
+ node.addEventListener('error',fail);arm();
+ if(node.canPlayType('application/vnd.apple.mpegurl')){node.src=url;play();}
+ else if(window.Hls&&Hls.isSupported()){
+  const h=new Hls();activeHls=h;
+  h.on(Hls.Events.MANIFEST_PARSED,play);
+  h.on(Hls.Events.ERROR,(_,data)=>{if(data.fatal)fail();});
+  h.loadSource(url);h.attachMedia(node);
+ }else fail();
+}
+
 function preloadSlideshowPhotos(){
  const media=settings.media||{};
  if(media.mode!=='slideshow'||!Array.isArray(media.slides))return;
@@ -175,7 +205,8 @@ function showReadyPhoto(url,key,requestId){
  next.src=url;
  next.style.cssText='width:100%;height:100%;object-fit:contain;display:block;position:relative;z-index:1';
  // Pertahankan gambar lama sampai gambar baru selesai dimuat.
- host.querySelectorAll('img,iframe,video,.textmedia,.fallback,.slideshow-backdrop').forEach(x=>x.remove());
+ stopLive();
+  host.querySelectorAll('img,iframe,video,.textmedia,.fallback,.slideshow-backdrop').forEach(x=>x.remove());
  host.appendChild(next);
  currentMediaKey=key;
  $('medialabel').textContent='FOTO MASJID';
@@ -183,7 +214,7 @@ function showReadyPhoto(url,key,requestId){
 function renderMedia(){
 let cfg=settings.media||{};
 if(cfg.mode==='slideshow'){
- const slides=(Array.isArray(cfg.slides)?cfg.slides:[]).filter(s=>s&&((s.mode==='text'&&String(s.text||'').trim())||((s.mode==='photo'||s.mode==='youtube')&&String(s.url||'').trim())));
+ const slides=(Array.isArray(cfg.slides)?cfg.slides:[]).filter(s=>s&&((s.mode==='text'&&String(s.text||'').trim())||((s.mode==='photo'||s.mode==='video'||isLive(s))&&String(s.url||'').trim())));
  const photoSeconds=Math.max(5,Math.min(600,Number(cfg.interval)||30));
  const liveSeconds=Math.max(10,Math.min(3600,Number(cfg.youtubeInterval)||300));
  const signature=JSON.stringify(slides)+'|'+photoSeconds+'|'+liveSeconds;
@@ -193,7 +224,7 @@ if(cfg.mode==='slideshow'){
    let elapsed=Date.now()-centerSlideChanged;
    let guard=0;
    while(guard<slides.length+1){
-     const duration=(slides[centerSlideIndex].mode==='youtube'?liveSeconds:photoSeconds)*1000;
+     const duration=(isLive(slides[centerSlideIndex])?liveSeconds:photoSeconds)*1000;
      if(elapsed<duration)break;
      elapsed-=duration;
      centerSlideChanged+=duration;
@@ -201,13 +232,13 @@ if(cfg.mode==='slideshow'){
      guard++;
    }
    if(guard>=slides.length+1){
-     const cycle=slides.reduce((total,slide)=>total+(slide.mode==='youtube'?liveSeconds:photoSeconds)*1000,0);
+     const cycle=slides.reduce((total,slide)=>total+(isLive(slide)?liveSeconds:photoSeconds)*1000,0);
      const remainder=elapsed%cycle;
      centerSlideChanged=Date.now()-remainder;
      centerSlideIndex=0;
      let rest=remainder;
-     while(rest>=(slides[centerSlideIndex].mode==='youtube'?liveSeconds:photoSeconds)*1000){
-       const duration=(slides[centerSlideIndex].mode==='youtube'?liveSeconds:photoSeconds)*1000;
+     while(rest>=(isLive(slides[centerSlideIndex])?liveSeconds:photoSeconds)*1000){
+       const duration=(isLive(slides[centerSlideIndex])?liveSeconds:photoSeconds)*1000;
        rest-=duration;centerSlideChanged+=duration;centerSlideIndex=(centerSlideIndex+1)%slides.length;
      }
    }
@@ -215,10 +246,11 @@ if(cfg.mode==='slideshow'){
  cfg=slides[centerSlideIndex]||{mode:'photo',url:'masjid.jpg'};
 }
 let key=JSON.stringify(cfg);if(key===currentMediaKey)return;
-const host=$('media'),mode=cfg.mode||'photo';
+const host=$('media'),mode=isHls(cfg.url)?'hls':(cfg.mode||'photo');
 if(mode==='photo'){
  const url=cfg.url||'masjid.jpg';
  const requestId=++mediaRequestId;
+ currentMediaKey=key;
  const ready=photoCache.get(url);
  if(ready?.complete&&ready.naturalWidth>0){showReadyPhoto(url,key,requestId);return}
  if(!photoCache.has(url)){
@@ -234,13 +266,15 @@ if(mode==='photo'){
  return;
 }
 ++mediaRequestId;currentMediaKey=key;
-host.querySelectorAll('img,iframe,video,.textmedia,.fallback,.slideshow-backdrop').forEach(x=>x.remove());
+stopLive();
+  host.querySelectorAll('img,iframe,video,.textmedia,.fallback,.slideshow-backdrop').forEach(x=>x.remove());
 let node;
 if(mode==='text'){node=document.createElement('div');node.className='textmedia';node.textContent=cfg.text||'Selamat datang di masjid'}
+else if(mode==='hls'){node=document.createElement('video');node.autoplay=true;node.muted=true;node.playsInline=true;node.controls=false;node.style.display='block';}
 else if(mode==='youtube'){const m=String(cfg.url||'').match(/(?:youtu\.be\/|(?:www\.|m\.)?youtube\.com\/(?:watch\?(?:[^#]*?&)?v=|live\/|embed\/|shorts\/))([A-Za-z0-9_-]{11})/);if(m){node=document.createElement('iframe');node.src='https://www.youtube-nocookie.com/embed/'+m[1]+'?autoplay=1&mute=1&playsinline=1&controls=0&rel=0&fs=0';node.title='Siaran langsung Makkah';node.loading='eager';node.allow='autoplay;encrypted-media;picture-in-picture;fullscreen';node.allowFullscreen=true;node.referrerPolicy='strict-origin-when-cross-origin';node.style.display='block'}else{node=document.createElement('div');node.className='textmedia';node.textContent='URL YouTube tidak valid'}}
 else if(mode==='video'){node=document.createElement('video');node.src=cfg.url||'';node.autoplay=true;node.loop=true;node.muted=true;node.playsInline=true;node.controls=false;node.onerror=()=>{node.replaceWith(fallback('Video tidak dapat diputar'))}}
 
-node.classList?.add('mediacontent');host.appendChild(node);$('medialabel').textContent=({photo:'FOTO MASJID',video:'VIDEO',youtube:'LIVE / YOUTUBE',text:'INFORMASI MASJID'})[mode]||'MULTIMEDIA';}
+node.classList?.add('mediacontent');host.appendChild(node);if(mode==='hls')startHls(node,String(cfg.url||''));$('medialabel').textContent=({photo:'FOTO MASJID',video:'VIDEO',youtube:'LIVE / YOUTUBE',hls:'LIVE STREAMING',text:'INFORMASI MASJID'})[mode]||'MULTIMEDIA';}
 function fallback(t){let x=document.createElement('div');x.className='textmedia fallback';x.textContent=t;return x}
 let kemenagDay='',kemenagTimes=null,kemenagError='';
 function jakartaDay(){const p=clockParts();return [p.year,fmt(p.month),fmt(p.day)].join('-')}
